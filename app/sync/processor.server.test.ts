@@ -47,6 +47,7 @@ function makeOrderResponse(overrides: {
   customerEmail?: string | null;
   displayFinancialStatus?: string | null;
   totalAmount?: string;
+  currentTotalAmount?: string;
   paymentGatewayNames?: string[];
   processedAt?: string | null;
 } = {}) {
@@ -58,6 +59,11 @@ function makeOrderResponse(overrides: {
         email: overrides.email ?? null,
         displayFinancialStatus: overrides.displayFinancialStatus ?? "PAID",
         currentTotalPriceSet: {
+          shopMoney: {
+            amount: overrides.currentTotalAmount ?? overrides.totalAmount ?? "25.00",
+          },
+        },
+        totalPriceSet: {
           shopMoney: { amount: overrides.totalAmount ?? "25.00" },
         },
         paymentGatewayNames: overrides.paymentGatewayNames ?? ["shopify_payments"],
@@ -230,6 +236,64 @@ describe("processSyncItem — invoice topics", () => {
         shopifyOrderName: "#1050",
       },
     });
+  });
+
+  it("still invoices a refunded backfill order — current total is 0 but the sale was real", async () => {
+    graphqlMock.mockResolvedValueOnce(
+      makeOrderResponse({
+        displayFinancialStatus: "REFUNDED",
+        totalAmount: "25.00",
+        currentTotalAmount: "0.00",
+      }),
+    );
+    findInvoicesByOrderNameMock.mockResolvedValueOnce([]);
+    upsertContactByEmailMock.mockResolvedValue({ id: "contact-1" });
+    createInvoiceForOrderMock.mockResolvedValueOnce({
+      id: "sd-invoice-3",
+      invoiceNumber: "RN-2026-0004",
+    });
+    createCreditNoteForOrderMock.mockResolvedValueOnce({
+      id: "sd-credit-1",
+      creditNoteNumber: "RN-2026-0005",
+    });
+    const { processSyncItem } = await import("./processor.server");
+
+    await processSyncItem(makeSyncItem({ topic: "backfill" }));
+
+    expect(createInvoiceForOrderMock).toHaveBeenCalledOnce();
+    expect(createCreditNoteForOrderMock).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ relatedInvoiceId: "sd-invoice-3" }),
+    );
+    expect(syncItemUpdateMock).toHaveBeenCalledExactlyOnceWith({
+      where: { id: "item-1" },
+      data: {
+        status: "success",
+        sevdeskInvoiceId: "sd-invoice-3",
+        shopifyOrderName: "#1050",
+      },
+    });
+  });
+
+  it("does not create a credit note for a refunded order outside backfill — the live refunds/create webhook owns that", async () => {
+    graphqlMock.mockResolvedValueOnce(
+      makeOrderResponse({
+        displayFinancialStatus: "REFUNDED",
+        totalAmount: "25.00",
+        currentTotalAmount: "0.00",
+      }),
+    );
+    findInvoicesByOrderNameMock.mockResolvedValueOnce([]);
+    upsertContactByEmailMock.mockResolvedValue({ id: "contact-1" });
+    createInvoiceForOrderMock.mockResolvedValueOnce({
+      id: "sd-invoice-4",
+      invoiceNumber: "RN-2026-0006",
+    });
+    const { processSyncItem } = await import("./processor.server");
+
+    await processSyncItem(makeSyncItem({ topic: "orders/paid" }));
+
+    expect(createInvoiceForOrderMock).toHaveBeenCalledOnce();
+    expect(createCreditNoteForOrderMock).not.toHaveBeenCalled();
   });
 
   it("still succeeds when tagging fails — tagging is cosmetic, not authoritative", async () => {
@@ -615,6 +679,7 @@ describe("processSyncItem — error handling", () => {
             email: null,
             displayFinancialStatus: "PAID",
             currentTotalPriceSet: { shopMoney: { amount: "25.00" } },
+            totalPriceSet: { shopMoney: { amount: "25.00" } },
             paymentGatewayNames: ["shopify_payments"],
             processedAt: "2026-06-01T10:00:00.000Z",
             customer: {

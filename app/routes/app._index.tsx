@@ -88,6 +88,7 @@ export const loader = async ({ request }: LoaderFunctionArgs) => {
   }));
 
   return {
+    shop,
     syncEnabled: settings.syncEnabled,
     items,
     statusCounts,
@@ -149,6 +150,10 @@ export const action = async ({ request }: ActionFunctionArgs) => {
 };
 
 type OrderRow = ReturnType<typeof useLoaderData<typeof loader>>["orders"][number];
+
+function shopifyOrderUrl(shop: string, shopifyOrderId: string): string {
+  return `https://${shop}/admin/orders/${shopifyOrderId}`;
+}
 type SortColumn =
   | "shopifyOrderName"
   | "createdAt"
@@ -183,7 +188,7 @@ function compareOrders(
 }
 
 export default function Index() {
-  const { syncEnabled, items, statusCounts, orders, pageInfo } =
+  const { shop, syncEnabled, items, statusCounts, orders, pageInfo } =
     useLoaderData<typeof loader>();
   const shopify = useAppBridge();
   const navigate = useNavigate();
@@ -392,7 +397,14 @@ export default function Index() {
                     onChange={() => toggleRowSelected(order.shopifyOrderId)}
                   />
                 </s-table-cell>
-                <s-table-cell>{order.shopifyOrderName}</s-table-cell>
+                <s-table-cell>
+                  <s-link
+                    href={shopifyOrderUrl(shop, order.shopifyOrderId)}
+                    target="_blank"
+                  >
+                    {order.shopifyOrderName}
+                  </s-link>
+                </s-table-cell>
                 <s-table-cell>
                   {new Date(order.createdAt).toLocaleDateString()}
                 </s-table-cell>
@@ -466,7 +478,14 @@ export default function Index() {
           <s-table-body>
             {items.map((item) => (
               <s-table-row key={item.id}>
-                <s-table-cell>{item.shopifyOrderName}</s-table-cell>
+                <s-table-cell>
+                  <s-link
+                    href={shopifyOrderUrl(shop, item.shopifyOrderId)}
+                    target="_blank"
+                  >
+                    {item.shopifyOrderName}
+                  </s-link>
+                </s-table-cell>
                 <s-table-cell>{item.topic}</s-table-cell>
                 <s-table-cell>
                   <s-badge tone={BADGE_TONE[item.status as keyof StatusCounts] ?? "neutral"}>

@@ -24,6 +24,11 @@ const ORDER_FOR_SYNC_QUERY = `#graphql
           amount
         }
       }
+      totalPriceSet {
+        shopMoney {
+          amount
+        }
+      }
       paymentGatewayNames
       processedAt
       customer {
@@ -80,6 +85,7 @@ interface OrderForSyncResponse {
       email: string | null;
       displayFinancialStatus: string | null;
       currentTotalPriceSet: { shopMoney: { amount: string } };
+      totalPriceSet: { shopMoney: { amount: string } };
       paymentGatewayNames: string[];
       processedAt: string | null;
       customer: {
@@ -298,8 +304,11 @@ async function handleInvoiceTopic(
     return;
   }
 
-  const orderTotal = Number(order.currentTotalPriceSet.shopMoney.amount);
-  if (orderTotal === 0) {
+  // Original total, not currentTotalPriceSet — a fully refunded order's current
+  // total is 0 even though it was a real sale that still needs an invoice
+  // (plus a credit note, handled below for backfill).
+  const originalTotal = Number(order.totalPriceSet.shopMoney.amount);
+  if (originalTotal === 0) {
     console.log(`Order ${realOrderName} has a zero total, skipping invoice`);
     await db.syncItem.update({
       where: { id: item.id },
@@ -335,6 +344,20 @@ async function handleInvoiceTopic(
     await finalizeInvoice(item.shop, realOrderName, invoice.id, order);
   }
   await applyShopifyTags(item.shop, realOrderName, invoice.id, "Invoice");
+
+  // Live orders get their credit note from the refunds/create webhook. Backfill
+  // has no such webhook to rely on, so a refunded historical order needs both
+  // documents created here in one pass, or it'd otherwise be invoiced but never credited.
+  if (item.topic === "backfill" && order.displayFinancialStatus === "REFUNDED") {
+    await createCreditNoteForRefundedBackfill(
+      item,
+      order,
+      realOrderName,
+      invoice.id,
+      settings,
+    );
+  }
+
   await db.syncItem.update({
     where: { id: item.id },
     data: {
@@ -405,6 +428,39 @@ async function bookPaymentIfApplicable(
   } catch (error) {
     console.error(
       `Failed to book payment for order ${orderName}: ${String(error)}`,
+    );
+  }
+}
+
+// Never fatal — the invoice already succeeded and is the record that matters;
+// a missing credit note here just needs a human to notice and retry via the credit-note webhook path.
+async function createCreditNoteForRefundedBackfill(
+  item: SyncItem,
+  order: NonNullable<OrderForSyncResponse["data"]["order"]>,
+  realOrderName: string,
+  invoiceId: string,
+  settings: ResolvedSevDeskSettings,
+): Promise<void> {
+  try {
+    const contact = await upsertContactByEmail(
+      buildContactInput(order, settings.sevdeskCategoryId),
+    );
+    const creditNote = await createCreditNoteForOrder({
+      orderName: realOrderName,
+      contactId: contact.id,
+      relatedInvoiceId: invoiceId,
+      creditNoteDate: new Date(),
+      lineItems: buildLineItems(order),
+      address: resolveAddress(order),
+      contactPersonId: settings.sevdeskContactPersonId,
+      taxRuleId: settings.sevdeskTaxRuleId,
+      currency: settings.currency,
+    });
+    console.log(`Created credit note for refunded backfill order ${realOrderName}`);
+    await applyShopifyTags(item.shop, realOrderName, creditNote.id, "CreditNote");
+  } catch (error) {
+    console.error(
+      `Failed to create credit note for refunded backfill order ${realOrderName}: ${String(error)}`,
     );
   }
 }

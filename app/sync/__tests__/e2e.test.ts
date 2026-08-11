@@ -95,6 +95,7 @@ vi.mock("../../shopify.server", () => ({
                 email: "customer@example.invalid",
                 displayFinancialStatus: "PENDING",
                 currentTotalPriceSet: { shopMoney: { amount: "25.80" } },
+                totalPriceSet: { shopMoney: { amount: "25.80" } },
                 paymentGatewayNames: ["shopify_payments"],
                 processedAt: "2026-06-01T10:00:00.000Z",
                 customer: {
