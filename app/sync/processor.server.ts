@@ -31,6 +31,9 @@ const ORDER_FOR_SYNC_QUERY = `#graphql
       }
       paymentGatewayNames
       processedAt
+      refunds(first: 50) {
+        createdAt
+      }
       customer {
         id
         firstName
@@ -88,6 +91,7 @@ interface OrderForSyncResponse {
       totalPriceSet: { shopMoney: { amount: string } };
       paymentGatewayNames: string[];
       processedAt: string | null;
+      refunds: Array<{ createdAt: string }>;
       customer: {
         id: string;
         firstName: string | null;
@@ -441,6 +445,18 @@ async function createCreditNoteForRefundedBackfill(
   invoiceId: string,
   settings: ResolvedSevDeskSettings,
 ): Promise<void> {
+  // Must be the actual refund date, not today — a July 2025 sale refunded the
+  // same month books as +revenue in 2025 and -revenue in 2026 if dated "now",
+  // shifting VAT and profit across the year boundary for no reason.
+  const lastRefund = order.refunds.at(-1);
+  if (!lastRefund) {
+    console.error(
+      `Order ${realOrderName} is REFUNDED but has no refund records; skipping credit note (invoice ${invoiceId} still created)`,
+    );
+    return;
+  }
+  const creditNoteDate = new Date(lastRefund.createdAt);
+
   try {
     const contact = await upsertContactByEmail(
       buildContactInput(order, settings.sevdeskCategoryId),
@@ -449,7 +465,7 @@ async function createCreditNoteForRefundedBackfill(
       orderName: realOrderName,
       contactId: contact.id,
       relatedInvoiceId: invoiceId,
-      creditNoteDate: new Date(),
+      creditNoteDate,
       lineItems: buildLineItems(order),
       address: resolveAddress(order),
       contactPersonId: settings.sevdeskContactPersonId,

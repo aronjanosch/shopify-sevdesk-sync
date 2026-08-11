@@ -50,6 +50,7 @@ function makeOrderResponse(overrides: {
   currentTotalAmount?: string;
   paymentGatewayNames?: string[];
   processedAt?: string | null;
+  refundDates?: string[];
 } = {}) {
   return jsonResponse({
     data: {
@@ -71,6 +72,7 @@ function makeOrderResponse(overrides: {
           overrides.processedAt === undefined
             ? "2026-06-01T10:00:00.000Z"
             : overrides.processedAt,
+        refunds: (overrides.refundDates ?? []).map((createdAt) => ({ createdAt })),
         customer: {
           id: "gid://shopify/Customer/1",
           firstName: "Max",
@@ -244,6 +246,8 @@ describe("processSyncItem — invoice topics", () => {
         displayFinancialStatus: "REFUNDED",
         totalAmount: "25.00",
         currentTotalAmount: "0.00",
+        processedAt: "2025-06-01T10:00:00.000Z",
+        refundDates: ["2025-06-15T09:00:00.000Z"],
       }),
     );
     findInvoicesByOrderNameMock.mockResolvedValueOnce([]);
@@ -260,15 +264,52 @@ describe("processSyncItem — invoice topics", () => {
 
     await processSyncItem(makeSyncItem({ topic: "backfill" }));
 
-    expect(createInvoiceForOrderMock).toHaveBeenCalledOnce();
+    expect(createInvoiceForOrderMock).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ invoiceDate: new Date("2025-06-01T10:00:00.000Z") }),
+    );
+    // Credit note dated on the actual refund, not "today" — otherwise a 2025
+    // sale refunded in 2025 books as a 2026 credit and skews both years' VAT.
     expect(createCreditNoteForOrderMock).toHaveBeenCalledExactlyOnceWith(
-      expect.objectContaining({ relatedInvoiceId: "sd-invoice-3" }),
+      expect.objectContaining({
+        relatedInvoiceId: "sd-invoice-3",
+        creditNoteDate: new Date("2025-06-15T09:00:00.000Z"),
+      }),
     );
     expect(syncItemUpdateMock).toHaveBeenCalledExactlyOnceWith({
       where: { id: "item-1" },
       data: {
         status: "success",
         sevdeskInvoiceId: "sd-invoice-3",
+        shopifyOrderName: "#1050",
+      },
+    });
+  });
+
+  it("skips the credit note (keeps the invoice) when a REFUNDED backfill order has no refund records", async () => {
+    graphqlMock.mockResolvedValueOnce(
+      makeOrderResponse({
+        displayFinancialStatus: "REFUNDED",
+        totalAmount: "25.00",
+        currentTotalAmount: "0.00",
+        refundDates: [],
+      }),
+    );
+    findInvoicesByOrderNameMock.mockResolvedValueOnce([]);
+    upsertContactByEmailMock.mockResolvedValue({ id: "contact-1" });
+    createInvoiceForOrderMock.mockResolvedValueOnce({
+      id: "sd-invoice-5",
+      invoiceNumber: "RN-2026-0007",
+    });
+    const { processSyncItem } = await import("./processor.server");
+
+    await processSyncItem(makeSyncItem({ topic: "backfill" }));
+
+    expect(createCreditNoteForOrderMock).not.toHaveBeenCalled();
+    expect(syncItemUpdateMock).toHaveBeenCalledExactlyOnceWith({
+      where: { id: "item-1" },
+      data: {
+        status: "success",
+        sevdeskInvoiceId: "sd-invoice-5",
         shopifyOrderName: "#1050",
       },
     });
